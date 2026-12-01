@@ -113,6 +113,12 @@ impl DragMode {
 enum Transport {
     Legacy,
     UsbC,
+    /// USB-C Magic Trackpad (0x0324) over Bluetooth: a single hidraw node and
+    /// the native normal click like `UsbC`, but the actuator only responds to
+    /// the full F2-prefixed 0x53 report (as on the Lightning trackpad over
+    /// Bluetooth), even though its Bluetooth report descriptor declares no
+    /// output report. The stripped USB form is silently ignored.
+    BtUsbC,
 }
 
 impl Transport {
@@ -121,8 +127,10 @@ impl Transport {
     /// trackpad by product ID and to any trackpad exposing the 0x53 haptic
     /// output report — the Lightning Magic Trackpad 2 plugged in over USB
     /// presents the same layout, with no 0xf2 host-click report.
-    fn detect(product: u16, has_haptic_output_interface: bool) -> Self {
-        if product == MAGIC_TRACKPAD_USBC_PRODUCT || has_haptic_output_interface {
+    fn detect(bus: u32, product: u16, has_haptic_output_interface: bool) -> Self {
+        if bus == BUS_BLUETOOTH && product == MAGIC_TRACKPAD_USBC_PRODUCT {
+            Self::BtUsbC
+        } else if product == MAGIC_TRACKPAD_USBC_PRODUCT || has_haptic_output_interface {
             Self::UsbC
         } else {
             Self::Legacy
@@ -1493,6 +1501,7 @@ fn auto_device() -> Result<String> {
     const HID_ID_BT: &str = "HID_ID=0005:0000004C:00000265";
     const HID_ID_USB: &str = "HID_ID=0003:000005AC:00000265";
     const HID_ID_USBC: &str = "HID_ID=0003:000005AC:00000324";
+    const HID_ID_BT_USBC: &str = "HID_ID=0005:0000004C:00000324";
 
     let entries = fs::read_dir("/sys/class/hidraw")
         .map_err(|err| format!("failed to read hidraw sysfs: {err}"))?;
@@ -1512,7 +1521,7 @@ fn auto_device() -> Result<String> {
                 usb_matches.push(format!("/dev/{name}"));
                 break;
             }
-            if line.eq_ignore_ascii_case(HID_ID_BT) {
+            if line.eq_ignore_ascii_case(HID_ID_BT) || line.eq_ignore_ascii_case(HID_ID_BT_USBC) {
                 bt_matches.push(format!("/dev/{name}"));
                 break;
             }
@@ -2088,7 +2097,7 @@ impl Reports {
 
 fn haptic_output_report(report: [u8; 15], transport: Transport) -> HapticReport {
     match transport {
-        Transport::Legacy => HapticReport::Output(report.to_vec()),
+        Transport::Legacy | Transport::BtUsbC => HapticReport::Output(report.to_vec()),
         Transport::UsbC => {
             let mut report = report[1..].to_vec();
             if report.len() > 10 {
@@ -2102,14 +2111,14 @@ fn haptic_output_report(report: [u8; 15], transport: Transport) -> HapticReport 
 fn normal_haptic_report(report: [u8; 15], transport: Transport) -> HapticReport {
     match transport {
         Transport::Legacy => haptic_output_report(report, transport),
-        Transport::UsbC => HapticReport::Device,
+        Transport::UsbC | Transport::BtUsbC => HapticReport::Device,
     }
 }
 
 fn release_haptic_report(report: [u8; 15], transport: Transport) -> HapticReport {
     match transport {
         Transport::Legacy => haptic_output_report(report, transport),
-        Transport::UsbC => HapticReport::None,
+        Transport::UsbC | Transport::BtUsbC => HapticReport::None,
     }
 }
 
@@ -2811,7 +2820,11 @@ fn run_daemon(config: Config, force: bool, seconds: Option<f64>) -> Result<()> {
     ensure_supported(&requested_file, &requested_device, force)?;
     let haptic_output_interface =
         find_trackpad_interface(&requested_device, HidrawInterface::Output)?;
-    let transport = Transport::detect(raw_info.product, haptic_output_interface.is_some());
+    let transport = Transport::detect(
+        raw_info.bus,
+        raw_info.product,
+        haptic_output_interface.is_some(),
+    );
     let output_device = if transport == Transport::UsbC {
         haptic_output_interface.unwrap_or_else(|| requested_device.clone())
     } else {
@@ -2857,7 +2870,7 @@ fn run_daemon(config: Config, force: bool, seconds: Option<f64>) -> Result<()> {
             .map_err(|err| format!("failed to open {input_device}: {err}"))?
     };
     ensure_supported(&input_file, &input_device, force)?;
-    let _guard = if transport == Transport::UsbC {
+    let _guard = if transport != Transport::Legacy {
         println!("host-click setup skipped for USB-C Magic Trackpad");
         None
     } else {
@@ -2868,7 +2881,7 @@ fn run_daemon(config: Config, force: bool, seconds: Option<f64>) -> Result<()> {
         })
     };
     thread::sleep(Duration::from_secs_f64(config.device.settle_ms / 1000.0));
-    if transport != Transport::UsbC {
+    if transport == Transport::Legacy {
         println!("host-click mode enabled; both haptic stages are host-generated");
     }
 
