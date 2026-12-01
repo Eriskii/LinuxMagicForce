@@ -17,6 +17,12 @@ haptic reports, and emits mouse button events through `/dev/uinput`.
   button, which makes held drags less likely to release accidentally.
 - Optional scroll haptics can add texture during two- or three-finger scrolling.
 
+USB-C Magic Trackpad over Bluetooth: the daemon keeps the trackpad's native
+normal click (no host-click mode) and sends force/drag/ridge haptics as the full
+F2-prefixed actuator report, the framing the Lightning trackpad uses over
+Bluetooth. The USB-C trackpad's Bluetooth report descriptor declares no output
+report, and it ignores the stripped USB-style report.
+
 The daemon restores firmware/default click mode when it exits unless
 `--no-restore` or `restore_on_exit = false` is set.
 
@@ -199,7 +205,7 @@ restore_on_exit = true
 settle_ms = 20.0
 ```
 
-- `path`: hidraw device path, or `"auto"` to find the Bluetooth Magic Trackpad 2.
+- `path`: hidraw device path, or `"auto"` to find the Magic Trackpad 2 (Bluetooth or USB) or the USB-C Magic Trackpad (Bluetooth or USB).
 - `restore_on_exit`: restores firmware/default click mode when the daemon exits.
 - `settle_ms`: delay after enabling host-click mode before reading input.
 
